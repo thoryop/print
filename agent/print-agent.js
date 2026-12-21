@@ -1,12 +1,10 @@
 // agent/print-agent.js
+// Runs on the shop's Windows PC. Every few seconds it asks YOUR Netlify site for
+// new print jobs, downloads each file, prints it, then tells the site it's done
+// (the site then deletes the customer's file). Failed jobs are kept 12 hours, then
+// deleted automatically by the site.
 //
-// Runs on the shop's Windows PC. Every few seconds it asks Wix Data for
-// print jobs with status "pending", downloads the file, prints it, then:
-//   - SUCCESS: permanently deletes the file from Wix Media + the job row
-//   - FAILURE: marks the job "error" and keeps it for FAILED_KEEP_HOURS
-//              (default 12), then deletes the file + job row automatically.
-//
-// Setup: see README.md (Node 18+, npm install, copy .env.example to .env).
+// Start it with start-print-agent.bat (do not double-click this .js file).
 
 require('dotenv').config();
 const fs = require('fs');
@@ -14,167 +12,71 @@ const os = require('os');
 const path = require('path');
 const { print } = require('pdf-to-printer');
 
-const WIX_API_KEY = process.env.WIX_API_KEY;
-const WIX_SITE_ID = process.env.WIX_SITE_ID;
-const WIX_COLLECTION_ID = process.env.WIX_COLLECTION_ID || 'PrintJobs';
-const PRINTER_NAME = process.env.PRINTER_NAME || undefined;
+const SITE_URL = (process.env.SITE_URL || '').replace(/\/+$/, '');
+const AGENT_SECRET = process.env.AGENT_SECRET;
+const PRINTER_NAME = process.env.PRINTER_NAME || undefined; // blank = Windows default printer
 const POLL_INTERVAL_MS = parseInt(process.env.POLL_INTERVAL_MS || '5000', 10);
-const FAILED_KEEP_HOURS = parseFloat(process.env.FAILED_KEEP_HOURS || '12');
-const CLEANUP_EVERY_MS = 10 * 60 * 1000;
 
-if (!WIX_API_KEY || !WIX_SITE_ID) {
-  console.error('Missing WIX_API_KEY or WIX_SITE_ID. Copy .env.example to .env and fill it in.');
+if (!SITE_URL || SITE_URL.includes('YOUR-SITE') || !AGENT_SECRET) {
+  console.error('Please open the .env file and set SITE_URL (your Netlify address) and AGENT_SECRET.');
   process.exit(1);
 }
 
-// Safety net: if Wix refuses a status update, never re-print the same job in a loop.
-const failedInMemory = new Map(); // jobId -> ms timestamp
+const API = SITE_URL + '/.netlify/functions/agent-api';
+const headers = { 'x-agent-secret': AGENT_SECRET };
+const failedInMemory = new Set(); // never re-print a job that failed, even if the server is slow to update
 
-function wixHeaders() {
-  return {
-    'Content-Type': 'application/json',
-    'Authorization': WIX_API_KEY,
-    'wix-site-id': WIX_SITE_ID
-  };
-}
-
-async function queryJobs(status, limit = 20) {
-  const res = await fetch('https://www.wixapis.com/wix-data/v2/items/query', {
-    method: 'POST',
-    headers: wixHeaders(),
-    body: JSON.stringify({
-      dataCollectionId: WIX_COLLECTION_ID,
-      query: { filter: { status }, paging: { limit } }
-    })
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error('Query failed: ' + JSON.stringify(data));
-  return data.dataItems || [];
-}
-
-// Partial update (Wix "Patch Data Item"): only the listed fields change.
-async function patchJob(itemId, fields) {
-  const res = await fetch(`https://www.wixapis.com/wix-data/v2/items/${itemId}`, {
-    method: 'PATCH',
-    headers: wixHeaders(),
-    body: JSON.stringify({
-      dataCollectionId: WIX_COLLECTION_ID,
-      patch: {
-        dataItemId: itemId,
-        fieldModifications: Object.entries(fields).map(([fieldPath, value]) => ({
-          fieldPath,
-          action: 'SET_FIELD',
-          setFieldOptions: { value }
-        }))
-      }
-    })
+async function api(action, { id, method = 'GET', body } = {}) {
+  const url = `${API}?action=${action}` + (id ? `&id=${encodeURIComponent(id)}` : '');
+  const res = await fetch(url, {
+    method,
+    headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
+    body: body ? JSON.stringify(body) : undefined
   });
   if (!res.ok) {
-    console.error(`Could not update job ${itemId}:`, await res.text());
-    return false;
+    let text = '';
+    try { text = await res.text(); } catch (e) {}
+    throw new Error(`${action} failed (${res.status}): ${text.slice(0, 200)}`);
   }
-  return true;
+  return res;
 }
 
-async function deleteJobRow(itemId) {
-  const res = await fetch(
-    `https://www.wixapis.com/wix-data/v2/items/${itemId}?dataCollectionId=${encodeURIComponent(WIX_COLLECTION_ID)}`,
-    { method: 'DELETE', headers: wixHeaders() }
-  );
-  if (!res.ok) console.error(`Could not delete job row ${itemId}:`, await res.text());
-  return res.ok;
-}
-
-async function deleteMediaFile(fileId) {
-  if (!fileId) {
-    console.warn('No fileId stored for this job; file left in Wix Media Manager.');
-    return false;
-  }
-  const res = await fetch('https://www.wixapis.com/site-media/v1/bulk/files/delete', {
-    method: 'POST',
-    headers: wixHeaders(),
-    body: JSON.stringify({ fileIds: [fileId], permanent: true })
-  });
-  if (!res.ok) console.error(`Could not delete media file ${fileId}:`, await res.text());
-  return res.ok;
-}
-
-// Removes everything stored about a job: the uploaded file and the job row.
-async function purgeJob(job) {
-  await deleteMediaFile(job.data.fileId);
-  await deleteJobRow(job.id);
-  failedInMemory.delete(job.id);
-}
-
-async function downloadToTemp(url, fileName) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+async function downloadToTemp(job) {
+  const res = await api('file', { id: job.id });
   const buffer = Buffer.from(await res.arrayBuffer());
-  const safeName = `printjob-${Date.now()}-${fileName.replace(/[^a-zA-Z0-9.\-_]/g, '_')}`;
-  const filePath = path.join(os.tmpdir(), safeName);
+  const ext = path.extname(job.fileName || '') || '.pdf';
+  const filePath = path.join(os.tmpdir(), `printjob-${job.id}${ext}`);
   fs.writeFileSync(filePath, buffer);
   return filePath;
 }
 
 async function processJob(job) {
-  const data = job.data;
-  console.log(`Printing order #${data.orderNo}: ${data.fileName} (${data.paperSize}, ${data.copies} copies)`);
-
+  console.log(`Printing order #${job.orderNo}: ${job.fileName} (${job.paperSize}, ${job.copies} copies)`);
   let filePath;
   try {
-    filePath = await downloadToTemp(data.fileUrl, data.fileName);
+    filePath = await downloadToTemp(job);
     await print(filePath, {
       printer: PRINTER_NAME,
-      copies: data.copies || 1,
-      paperSize: data.paperSize || 'A4',
+      copies: job.copies || 1,
+      paperSize: job.paperSize || 'A4',
       silent: true
     });
-    console.log(`Printed order #${data.orderNo}. Deleting customer data.`);
-    await purgeJob(job); // success: delete immediately
+    console.log(`Printed order #${job.orderNo}. Deleting customer data.`);
+    await api('done', { id: job.id, method: 'POST' });
   } catch (err) {
-    console.error(`Failed order #${data.orderNo}:`, err.message);
-    failedInMemory.set(job.id, Date.now());
-    await patchJob(job.id, {
-      status: 'error',
-      errorMessage: String(err.message).slice(0, 300),
-      failedAt: new Date().toISOString()
-    });
+    console.error(`Failed order #${job.orderNo}:`, err.message);
+    failedInMemory.add(job.id);
+    try { await api('failed', { id: job.id, method: 'POST', body: { message: err.message } }); }
+    catch (e) { console.error('Could not report the failure:', e.message); }
   } finally {
-    if (filePath) fs.unlink(filePath, () => {}); // always remove the local temp copy
-  }
-}
-
-function readDate(v) {
-  if (!v) return null;
-  const raw = typeof v === 'object' && v.$date ? v.$date : v;
-  const t = new Date(raw).getTime();
-  return Number.isNaN(t) ? null : t;
-}
-
-// Deletes failed jobs (file + row) once they're older than FAILED_KEEP_HOURS.
-async function cleanupExpiredFailures() {
-  try {
-    const failed = await queryJobs('error', 50);
-    const cutoff = Date.now() - FAILED_KEEP_HOURS * 3600 * 1000;
-    for (const job of failed) {
-      const failedAt =
-        readDate(job.data.failedAt) ||
-        failedInMemory.get(job.id) ||
-        readDate(job.data._updatedDate) ||
-        readDate(job.data._createdDate);
-      if (failedAt && failedAt < cutoff) {
-        console.log(`Deleting expired failed job #${job.data.orderNo} (older than ${FAILED_KEEP_HOURS}h)`);
-        await purgeJob(job);
-      }
-    }
-  } catch (err) {
-    console.error('Cleanup error:', err.message);
+    if (filePath) fs.unlink(filePath, () => {});
   }
 }
 
 async function pollLoop() {
   try {
-    const jobs = await queryJobs('pending');
+    const res = await api('pending');
+    const { jobs } = await res.json();
     for (const job of jobs) {
       if (failedInMemory.has(job.id)) continue;
       await processJob(job); // one at a time keeps print order predictable
@@ -186,9 +88,6 @@ async function pollLoop() {
   }
 }
 
-console.log(`Print agent running. Watching "${WIX_COLLECTION_ID}" every ${POLL_INTERVAL_MS / 1000}s.`);
-console.log(`Printed jobs are deleted at once; failed jobs are kept ${FAILED_KEEP_HOURS}h then deleted.`);
-console.log(PRINTER_NAME ? `Printer: ${PRINTER_NAME}` : 'Printer: system default');
+console.log(`Print agent running. Checking ${SITE_URL} every ${POLL_INTERVAL_MS / 1000}s.`);
+console.log(PRINTER_NAME ? `Printer: ${PRINTER_NAME}` : 'Printer: Windows default printer');
 pollLoop();
-cleanupExpiredFailures();
-setInterval(cleanupExpiredFailures, CLEANUP_EVERY_MS);

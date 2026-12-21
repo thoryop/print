@@ -234,7 +234,7 @@
       <label for="fileInput">1 — Your document</label>
       <div class="drop" id="dropZone">
         <div class="drop-title" id="dropTitle">Tap to choose a file</div>
-        <div class="drop-sub" id="dropSub">PDF, JPG or PNG · up to 25MB</div>
+        <div class="drop-sub" id="dropSub">PDF, JPG or PNG · up to 4MB</div>
       </div>
       <input type="file" id="fileInput" accept=".pdf,.jpg,.jpeg,.png" />
     </div>
@@ -353,6 +353,12 @@
       return;
     }
 
+    if (file.size > 4 * 1024 * 1024) {
+      statusMsg.className = 'status err';
+      statusMsg.textContent = 'File is too large (4MB max).';
+      return;
+    }
+
     submitBtn.disabled = true;
     statusMsg.textContent = 'Uploading…';
 
@@ -365,7 +371,9 @@
       fd.append('copies', copiesInput.value);
 
       const res = await fetch(SUBMIT_ENDPOINT, { method: 'POST', body: fd });
-      const data = await res.json();
+      let data = {};
+      try { data = await res.json(); } catch (e) {}
+      if (res.status === 413) throw new Error('File is too large (4MB max).');
 
       if (!res.ok || !data.ok) {
         throw new Error(data.error || 'Something went wrong. Please try again.');
@@ -378,7 +386,7 @@
       form.reset();
       dropZone.classList.remove('has-file');
       dropTitle.textContent = 'Tap to choose a file';
-      dropSub.textContent = 'PDF, JPG or PNG · up to 25MB';
+      dropSub.textContent = 'PDF, JPG or PNG · up to 4MB';
       updateTotal();
     } catch (err) {
       statusMsg.className = 'status err';

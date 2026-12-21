@@ -1,9 +1,10 @@
 {
   "name": "print-shop-kiosk",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Customer upload kiosk (Netlify) + Windows print agent that auto-prints jobs from Wix Data.",
+  "description": "Customer upload page (Netlify + Netlify Blobs) and a Windows print agent that auto-prints jobs.",
   "dependencies": {
+    "@netlify/blobs": "^8.1.0",
     "busboy": "^1.6.0"
   }
 }
