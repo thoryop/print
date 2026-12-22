@@ -24,6 +24,14 @@ Then Deploys -> Trigger deploy.
 3. Double-click `start-print-agent.bat` and keep the window open.
 
 ## Notes
-- Max upload is 4MB per file (Netlify function limit).
+- Customers can upload one PDF, or up to 12 JPG/PNG images. For images they choose
+  "Fit to page" (each image on its own page, nothing cropped) or "Several on one page"
+  (ID/Aadhaar card size, passport photo, A6, A5, equal split, or their own mm size), with a
+  live preview. The page is built in the browser (web/layout.js) and uploaded as one PDF.
+- PDFs print with "Fit to page" by default so nothing is cut off; "Actual size" is optional.
+- Max upload is 4MB per file (Netlify function limit). Images are compressed automatically.
+- Two printers: set PRINTER_COLOR (color + B&W) and PRINTER_BW (laser) in the agent's .env.
+  Color jobs use the color printer; B&W jobs use the laser first, then the color printer if
+  the laser is busy. If the right printer is busy or offline, the job waits for a free one.
 - Paper size and copies are passed to the printer driver; test each size once.
 - Cleanup of old failed jobs runs whenever the agent checks for jobs.
