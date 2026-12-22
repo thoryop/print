@@ -29,6 +29,9 @@ Then Deploys -> Trigger deploy.
   (ID/Aadhaar card size, passport photo, A6, A5, equal split, or their own mm size), with a
   live preview. The page is built in the browser (web/layout.js) and uploaded as one PDF.
 - PDFs print with "Fit to page" by default so nothing is cut off; "Actual size" is optional.
+- Both sides: customers can choose one side, or both sides (flip like a book / notepad).
+  Set DUPLEX_PRINTERS in the agent's .env to the printers that can do it; two-sided jobs only
+  go to those, and wait if they are busy.
 - Max upload is 4MB per file (Netlify function limit). Images are compressed automatically.
 - Two printers: set PRINTER_COLOR (color + B&W) and PRINTER_BW (laser) in the agent's .env.
   Color jobs use the color printer; B&W jobs use the laser first, then the color printer if

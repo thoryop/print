@@ -43,6 +43,7 @@ exports.handler = async (event) => {
       fileName: name,
       paperSize: fields.paperSize || 'A4',
       colorMode: fields.colorMode || 'bw',
+      sides: ['duplexlong', 'duplexshort'].includes(fields.sides) ? fields.sides : 'simplex', // simplex = one side
       scaleMode: fields.scaleMode === 'noscale' ? 'noscale' : 'fit', // fit = shrink to the page so nothing is cropped
       pages: parseInt(fields.pages, 10) || 1,
       copies: parseInt(fields.copies, 10) || 1,

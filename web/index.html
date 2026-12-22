@@ -355,6 +355,16 @@
       </div>
     </div>
 
+    <div class="field">
+      <label for="sides">Sides</label>
+      <select id="sides">
+        <option value="simplex" selected>Print on one side</option>
+        <option value="duplexlong">Both sides (flip like a book)</option>
+        <option value="duplexshort">Both sides (flip like a notepad)</option>
+      </select>
+      <div class="hint">Both sides uses half the paper. Pick "like a book" for normal portrait pages.</div>
+    </div>
+
     <div class="row">
       <div class="field">
         <label for="pages">Pages</label>
@@ -517,7 +527,8 @@
   function updateTotal() {
     const p = Math.max(1, parseInt(pagesInput.value, 10) || 1);
     const c = Math.max(1, parseInt(copiesInput.value, 10) || 1);
-    totalSheets.textContent = p * c;
+    const both = $('sides').value !== 'simplex';
+    totalSheets.textContent = (both ? Math.ceil(p / 2) : p) * c;
   }
 
   function refresh() {
@@ -625,6 +636,7 @@
     });
   });
   [pagesInput, copiesInput].forEach((el) => el.addEventListener('input', updateTotal));
+  $('sides').addEventListener('change', updateTotal);
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -650,6 +662,7 @@
       fd.append('colorMode', $('colorMode').value);
       fd.append('pages', pagesInput.value);
       fd.append('copies', copiesInput.value);
+      fd.append('sides', $('sides').value);
       fd.append('scaleMode', scaleMode);
 
       const res = await fetch(SUBMIT_ENDPOINT, { method: 'POST', body: fd });

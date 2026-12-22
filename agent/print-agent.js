@@ -22,6 +22,11 @@ const AGENT_SECRET = process.env.AGENT_SECRET;
 //   PRINTER_BW    = black & white only printer (e.g. a laser). Used first for B&W jobs.
 const PRINTER_COLOR = process.env.PRINTER_COLOR || process.env.PRINTER_NAME || undefined;
 const PRINTER_BW = process.env.PRINTER_BW || undefined;
+// Printers that can print on both sides of the paper (comma separated, exact Windows names).
+// Leave blank if all of your printers can do it.
+const DUPLEX_PRINTERS = (process.env.DUPLEX_PRINTERS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+const canDuplex = (name) => DUPLEX_PRINTERS.length === 0 || DUPLEX_PRINTERS.includes(String(name).toLowerCase());
+const warnedDuplex = new Set();
 const POLL_INTERVAL_MS = parseInt(process.env.POLL_INTERVAL_MS || '5000', 10);
 
 if (!SITE_URL || SITE_URL.includes('YOUR-SITE') || !AGENT_SECRET) {
@@ -80,21 +85,37 @@ async function isFree(name) {
   }
 }
 
-// Returns { name } of the printer to use now, or null if every suitable printer is busy.
+// Returns { name, sides } for the printer to use now, or null if every suitable printer is busy.
 // name === undefined means "Windows default printer".
 async function choosePrinter(job) {
   const wantsColor = job.colorMode === 'color';
   const wanted = wantsColor ? [PRINTER_COLOR] : [PRINTER_BW, PRINTER_COLOR];
-  const candidates = [...new Set(wanted.filter(Boolean))];
-  if (candidates.length === 0) return { name: undefined };
+  let candidates = [...new Set(wanted.filter(Boolean))];
+  let sides = job.sides === 'duplexlong' || job.sides === 'duplexshort' ? job.sides : 'simplex';
+
+  // Two-sided jobs only go to printers that can do it. If none can, print one-sided rather than fail.
+  if (sides !== 'simplex' && candidates.length) {
+    const capable = candidates.filter(canDuplex);
+    if (capable.length) {
+      candidates = capable;
+    } else {
+      if (!warnedDuplex.has(job.id)) {
+        warnedDuplex.add(job.id);
+        console.warn(`No printer listed in DUPLEX_PRINTERS fits order #${job.orderNo}; printing it on one side.`);
+      }
+      sides = 'simplex';
+    }
+  }
+
+  if (candidates.length === 0) return { name: undefined, sides };
   for (const name of candidates) {
-    if (await isFree(name)) return { name };
+    if (await isFree(name)) return { name, sides };
   }
   return null;
 }
 
-async function processJob(job, printerName) {
-  console.log(`Printing order #${job.orderNo}: ${job.fileName} (${job.paperSize}, ${job.copies} copies, ${job.colorMode === 'color' ? 'color' : 'black & white'}) on ${printerName || 'the Windows default printer'}`);
+async function processJob(job, printerName, sides) {
+  console.log(`Printing order #${job.orderNo}: ${job.fileName} (${job.paperSize}, ${job.copies} copies, ${job.colorMode === 'color' ? 'color' : 'black & white'}, ${sides === 'simplex' ? 'one side' : 'both sides'}) on ${printerName || 'the Windows default printer'}`);
   let filePath;
   try {
     filePath = await downloadToTemp(job);
@@ -103,6 +124,7 @@ async function processJob(job, printerName) {
       copies: job.copies || 1,
       paperSize: job.paperSize || 'A4',
       monochrome: job.colorMode !== 'color', // black & white unless the customer chose Color
+      side: sides || 'simplex', // simplex = one side, duplexlong / duplexshort = both sides
       scale: job.scaleMode === 'noscale' ? 'noscale' : 'fit', // fit = nothing gets cropped; noscale = exact size
       silent: true
     });
@@ -127,7 +149,7 @@ async function pollLoop() {
       if (failedInMemory.has(job.id)) continue;
       const choice = await choosePrinter(job);
       if (!choice) { waiting++; continue; } // no suitable printer is free yet; try again next check
-      await processJob(job, choice.name); // one at a time keeps print order predictable
+      await processJob(job, choice.name, choice.sides); // one at a time keeps print order predictable
     }
     if (waiting && !pollLoop.wasWaiting) console.log(`Waiting for a free printer (${waiting} job${waiting > 1 ? 's' : ''} queued)...`);
     pollLoop.wasWaiting = waiting > 0;
